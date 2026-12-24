@@ -5,7 +5,7 @@ import queue
 import re
 import threading
 from html import escape
-from typing import Callable, List, Optional, Union
+from typing import Callable, List, Optional
 from urllib.parse import quote
 
 from PyQt6.QtCore import QEasingCurve, QObject, QTimer, QPoint, QRectF, QSize, QUrl, QVariantAnimation
@@ -222,7 +222,7 @@ class Pill:
         draw_document(document, painter)
         painter.end()
 
-    def draw(self, painter: QPainter, x: float, baseline: float, width: int):
+    def draw(self, painter: QPainter, x: float, baseline: float):
         painter.drawImage(QPoint(round(x), round(baseline) + self.OFFSET_Y - self._baseline), self._image)
 
 
@@ -232,34 +232,16 @@ def elide_text(text: str, font_size: int, max_width: int) -> str:
     return QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, max(max_width, 0))
 
 
-class SectionDivider:
-    """
-    A horizontal line with the number or name of a dictionary, above the definitions of this dictionary.
-    Like the pills, it is drawn on top of an invisible image, which is on its own line.
-    """
-    HEIGHT = 16
-    LABEL_LEFT = 12
-    MIN_LINE_WIDTH = 20  # on the right side of the label
-
-    def __init__(self, label: str):
-        self.html = f'<div><img src="{PILL_IMAGE}" width="1" height="{self.HEIGHT}"></div>'
-        self._label = label
-
-    def draw(self, painter: QPainter, x: float, baseline: float, width: int):
-        label = elide_text(self._label, CORNER_NUMBER_SIZE, width - self.LABEL_LEFT - 4 - self.MIN_LINE_WIDTH)
-        document = create_document(
-            f'<div style="font-size:{CORNER_NUMBER_SIZE}px; white-space:nowrap;">{escape(label)}</div>')
-        line_left = self.LABEL_LEFT + math.ceil(document.idealWidth()) + 4
-
-        center = round(baseline - self.HEIGHT / 2)
-        color = QColor("#555")
-        painter.fillRect(0, center, self.LABEL_LEFT - 4, SEPARATOR_THICKNESS, color)
-        painter.fillRect(line_left, center, max(width - line_left, 0), SEPARATOR_THICKNESS, color)
-        painter.save()
-        painter.setOpacity(painter.opacity() * CORNER_NUMBER_OPACITY)
-        painter.translate(self.LABEL_LEFT, round(center - document.size().height() / 2))
-        draw_document(document, painter)
-        painter.restore()
+def render_section_label(label: str) -> str:
+    """The number or name of a dictionary, above the definitions of this dictionary."""
+    # looks like the numbers in the corners, but text inside of html can't be translucent
+    foreground, background = QColor(config.color_foreground), QColor(config.color_background)
+    red, green, blue = (round(background_part + (foreground_part - background_part) * CORNER_NUMBER_OPACITY)
+                        for foreground_part, background_part in ((foreground.red(), background.red()),
+                                                                 (foreground.green(), background.green()),
+                                                                 (foreground.blue(), background.blue())))
+    return (f'<div style="font-size:{CORNER_NUMBER_SIZE}px; color:rgb({red}, {green}, {blue});">'
+            f'\u2261 {escape(label)}</div>')
 
 
 def get_utf16_length(text: str) -> int:
@@ -333,7 +315,7 @@ class EntryContent:
     even margins, top and height describe the area that is actually covered by glyphs.
     """
 
-    def __init__(self, html: str, pills: Optional[List[Union[Pill, SectionDivider]]] = None,
+    def __init__(self, html: str, pills: Optional[List[Pill]] = None,
                  pitch_line: Optional[PitchLine] = None, index: Optional[int] = None):
         self.document = create_document(html)
         self._pitch_line = pitch_line
@@ -373,7 +355,7 @@ class EntryContent:
     def draw(self, painter: QPainter):
         draw_document(self.document, painter)
         for pill, (x, baseline) in zip(self._pills, self._pill_positions):
-            pill.draw(painter, x, baseline, self._width)
+            pill.draw(painter, x, baseline)
         for part in self._pitch_line_parts:
             painter.fillRect(part, self._pitch_line.color)
 
@@ -1343,9 +1325,8 @@ class Popup(QWidget):
             if entry.sections:
                 definitions_html = ''
                 for number, senses in entry.sections:
-                    divider = SectionDivider(self._get_dictionary_label(number))
-                    pills.append(divider)
-                    definitions_html += f'{divider.html}<div>{self._render_senses(senses)}</div>'
+                    definitions_html += (f'{render_section_label(self._get_dictionary_label(number))}'
+                                         f'<div>{self._render_senses(senses)}</div>')
             else:
                 definitions_html = f'{" " if config.compact_mode else "<br>"}{self._render_senses(entry.senses)}'
             all_html_parts.append(f"{header_html}{definitions_html}")

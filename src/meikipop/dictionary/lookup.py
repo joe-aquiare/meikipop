@@ -38,7 +38,7 @@ class DictionaryEntry:
     deconjugation_process: tuple
     priority: float = 0.0
     match_len: int = 0
-    # (number of the dictionary, senses), only used if multiple dictionaries contain the word
+    # (number of the dictionary, senses), only used if the results of multiple dictionaries are combined
     sections: List[Tuple[int, list]] = field(default_factory=list)
 
 
@@ -186,8 +186,8 @@ class Lookup(threading.Thread):
                 if entry.priority > existing.priority:
                     existing.priority = entry.priority
                     existing.deconjugation_process = entry.deconjugation_process
-        for entry in combined.values():
-            if len(entry.sections) == 1:
+        if len(dictionaries) == 1:  # no need to show where the words come from
+            for entry in combined.values():
                 entry.sections = []
         # the sort is stable, so the order of the dictionaries decides if everything else is equal
         return sorted(combined.values(), key=lambda e: (-e.match_len, -e.priority))
