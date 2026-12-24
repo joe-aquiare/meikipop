@@ -29,7 +29,14 @@ class Config:
 
     _SCHEMA = {
         'Settings': {
+            'consume_hotkey_inputs': False,
             'hotkey': 'shift',
+            'hotkey_selection_up': 'w',
+            'hotkey_selection_down': 's',
+            'hotkey_selection_copy': 'c',
+            'hotkey_selection_jisho': 'd',  # opens dictionary_url
+            'hotkey_selection_anki': 'a',
+            'dictionary_url': 'https://jisho.org/search/{{word}}',
             'scan_region': 'region',
             'max_lookup_length': 25,
             'glens_low_bandwidth': False,
@@ -47,20 +54,34 @@ class Config:
             'font_size_definitions': 14,
             'font_size_header': 18,
             'compact_mode': True,
+            'animations': True,
             'show_all_glosses': False,
             'show_deconjugation': False,
+            'show_pitch_accent': True,
             'show_pos': False,
             'show_tags': False,
             'show_frequency': False,
+            'show_jlpt_level': True,
+            'mark_common_words': True,  # enables the common pill and dimming
+            'common_word_threshold': 10000,
+            'dim_uncommon_words': True,
+            'uncommon_word_threshold': 100000,
+            'dimmed_opacity_percent': 40,
             'show_kanji': True,
             'show_examples': True,
             'show_components': True,
+            'show_heisig': True,
             'color_background': '#2E2E2E',
             'color_foreground': '#F0F0F0',
             'color_highlight_word': '#88D8FF',
             'color_highlight_reading': '#90EE90',
             'background_opacity': 245,
             'popup_position_mode': 'visual_novel_mode'
+        },
+        'Anki': {
+            'anki_enabled': False,
+            'show_anki_status': True,
+            'anki_decks': '[]',  # json list of [deck, field]
         }
     }
 
@@ -71,7 +92,7 @@ class Config:
         return cls._instance
 
     def _load(self):
-        parser = configparser.ConfigParser()
+        parser = configparser.ConfigParser(interpolation=None)
         found = parser.read(CONFIG_PATH, encoding='utf-8')
 
         for section, settings in self._SCHEMA.items():
@@ -96,7 +117,7 @@ class Config:
             logger.info(f"No configuration found at '{CONFIG_PATH}'. A new one will be created with default values.")
 
     def save(self):
-        parser = configparser.ConfigParser()
+        parser = configparser.ConfigParser(interpolation=None)
         for section, settings in self._SCHEMA.items():
             parser.add_section(section)
             for key in settings:

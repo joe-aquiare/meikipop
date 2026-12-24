@@ -45,4 +45,4 @@ where = ["src"]
 include = ["meikipop*"]
 
 [tool.setuptools.package-data]
-meikipop = ["scripts/deconjugator.json", "resources/icon.ico", "resources/icon.inactive.ico"]
+meikipop = ["scripts/deconjugator.json", "resources/icon.ico", "resources/icon.inactive.ico", "resources/rtk.csv", "resources/jlpt.csv", "resources/pitch_accents.tsv.gz", "resources/UNIDIC_LICENSE.txt"]

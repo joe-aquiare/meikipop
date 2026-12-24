@@ -74,22 +74,28 @@ class Lookup(threading.Thread):
                 self.last_hit_result = hit_result
 
                 lookup_result = self.lookup(self.last_hit_result) if self.last_hit_result else None
-                self.popup_window.set_latest_data(lookup_result)
+                search_text = self.get_search_text(self.last_hit_result) if self.last_hit_result else ''
+                self.popup_window.set_latest_data(lookup_result, search_text)
             except:
                 logger.exception("An unexpected error occurred in the lookup loop. Continuing...")
         logger.debug("Lookup thread stopped.")
+
+    @staticmethod
+    def get_search_text(lookup_string: str) -> str:
+        """Returns the part of the lookup string that is actually searched in the dictionary."""
+        text = lookup_string.strip()
+        text = text[:config.max_lookup_length]
+        for i, ch in enumerate(text):
+            if ch in JAPANESE_SEPARATORS:
+                return text[:i]
+        return text
 
     def lookup(self, lookup_string: str) -> List:
         if not lookup_string:
             return []
         logger.info(f"Looking up: {lookup_string}")  # keep at info level so people know whats up
 
-        text = lookup_string.strip()
-        text = text[:config.max_lookup_length]
-        for i, ch in enumerate(text):
-            if ch in JAPANESE_SEPARATORS:
-                text = text[:i]
-                break
+        text = self.get_search_text(lookup_string)
         if not text:
             return []
 

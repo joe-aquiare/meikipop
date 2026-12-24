@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QApplication
 
 from meikipop.utils.logger import setup_logging
 from meikipop.config.config import APP_NAME, APP_VERSION
+from meikipop.dictionary.anki import anki_words
 from meikipop.dictionary.lookup import Lookup
 from meikipop.gui.input import InputLoop
 from meikipop.gui.popup import Popup
@@ -43,6 +44,11 @@ class SharedState:
         # screen lock - used by screen manager and popup
         self.screen_lock = threading.RLock()
 
+        # number of the last screenshot sent to / processed by the ocr thread and whether one is being prepared
+        self.last_ocr_request = 0
+        self.last_ocr_response = 0
+        self.is_taking_screenshot = False
+
 
 def run_gui():
     setup_logging()
@@ -64,7 +70,7 @@ def run_gui():
     hit_scanner = HitScanner(shared_state, input_loop, screen_manager)
     tray_icon = TrayIcon(screen_manager, ocr_processor, popup_window, input_loop, lookup)
 
-    for t in [lookup, hit_scanner, ocr_processor, screen_manager, input_loop]:
+    for t in [lookup, hit_scanner, ocr_processor, screen_manager, input_loop, anki_words]:
         t.start()
 
     ready_message = f"""
@@ -102,6 +108,9 @@ def main():
 
     subparsers.add_parser("build-dict", help="Build the dictionary from source files")
 
+    pitch_parser = subparsers.add_parser("build-pitch-accents", help="Download UniDic and extract its pitch accents")
+    pitch_parser.add_argument("unidic_file", nargs='?', help="Path to another UniDic zip or sys.dic file (optional)")
+
     import_html_parser = subparsers.add_parser("import-yomitan-dict-html", help="Import Yomitan dictionary (HTML format)")
     import_html_parser.add_argument("dictionary_files", nargs='+', help="Path(s) to the dictionary zip file(s)")
 
@@ -113,6 +122,9 @@ def main():
     if args.command == "build-dict":
         from meikipop.scripts.build_dictionary import main as build_main
         build_main()
+    elif args.command == "build-pitch-accents":
+        from meikipop.scripts.build_pitch_accents import main as build_pitch_main
+        build_pitch_main([args.unidic_file] if args.unidic_file else [])
     elif args.command == "import-yomitan-dict-html":
         from meikipop.scripts.import_yomitan_dict_html import main as import_html_main
         import_html_main([*args.dictionary_files])

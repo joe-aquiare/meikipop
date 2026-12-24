@@ -1,14 +1,17 @@
 # meikipop/gui/settings_dialog.py
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, QObject, Qt
 from PyQt6.QtGui import QColor, QIcon, QFontDatabase
 from PyQt6.QtWidgets import (QWidget, QDialog, QFormLayout, QComboBox,
                              QSpinBox, QCheckBox, QPushButton, QColorDialog, QVBoxLayout, QHBoxLayout,
                              QGroupBox, QDialogButtonBox, QLabel, QSlider, QDoubleSpinBox,
-                             QTabWidget, QSizePolicy, QFontComboBox)
+                             QTabWidget, QSizePolicy, QFontComboBox, QLineEdit, QMessageBox, QScrollArea, QFrame,
+                             QAbstractSpinBox)
 
+from meikipop.dictionary.anki import anki_words, set_configured_decks
 from meikipop.dictionary.lookup import Lookup
 from meikipop.config.config import config, APP_NAME, IS_WINDOWS
-from meikipop.gui.input import InputLoop
+from meikipop.gui.anki_settings import AnkiSettings
+from meikipop.gui.input import InputLoop, NO_HOTKEY, SELECTION_KEYS
 from meikipop.gui.popup import Popup
 from meikipop.ocr.ocr import OcrProcessor
 
@@ -33,8 +36,23 @@ THEMES = {
         "color_highlight_word": "#8C2121", "color_highlight_reading": "#005A9C",
         "background_opacity": 245,
     },
+    "Jisho": {
+        "color_background": "#2A2A29", "color_foreground": "#EEEDE9",
+        "color_highlight_word": "#9CBDDB", "color_highlight_reading": "#8ABB80",
+        "background_opacity": 245,
+    },
     "Custom": {}
 }
+
+
+class IgnoreWheelFilter(QObject):
+    """Prevents values from being changed by accident while scrolling through a tab."""
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Wheel and not watched.hasFocus():
+            event.ignore()  # scrolls the tab instead
+            return True
+        return False
 
 
 class SettingsDialog(QDialog):
@@ -71,12 +89,6 @@ class SettingsDialog(QDialog):
         core_layout = QFormLayout()
         self.form_layouts.append(core_layout)
 
-        self.hotkey_combo = QComboBox()
-        self.hotkey_combo.addItems(['ctrl', 'shift', 'alt', 'ctrl+shift', 'ctrl+alt', 'shift+alt', 'ctrl+shift+alt'])
-        self.hotkey_combo.setCurrentText(config.hotkey)
-        self._set_expanding(self.hotkey_combo)
-        core_layout.addRow("Hotkey:", self.hotkey_combo)
-
         self.ocr_provider_combo = QComboBox()
         self.ocr_provider_combo.addItems(self.ocr_processor.available_providers.keys())
         self.ocr_provider_combo.setCurrentText(config.ocr_provider)
@@ -107,7 +119,59 @@ class SettingsDialog(QDialog):
         core_group.setLayout(core_layout)
         self.tab_general_layout.addWidget(core_group)
 
-        # --- Group 2: Auto Scan Mode ---
+        # --- Group 2: Hotkeys ---
+        hotkeys_group = QGroupBox("Hotkeys")
+        hotkeys_layout = QFormLayout()
+        self.form_layouts.append(hotkeys_layout)
+
+        if IS_WINDOWS:
+            self.consume_hotkeys_check = QCheckBox()
+            self.consume_hotkeys_check.setChecked(config.consume_hotkey_inputs)
+            self.consume_hotkeys_check.setToolTip(
+                "Prevents other applications from receiving the keys below while the popup is open\n"
+                "and the scan hotkey is held. The scan hotkey itself is never consumed.")
+            hotkeys_layout.addRow("Consume Hotkey Inputs:", self.consume_hotkeys_check)
+
+        self.hotkey_combo = QComboBox()
+        self.hotkey_combo.addItems(
+            [NO_HOTKEY, 'ctrl', 'shift', 'alt', 'ctrl+shift', 'ctrl+alt', 'shift+alt', 'ctrl+shift+alt'])
+        self.hotkey_combo.setCurrentText(config.hotkey)
+        self._set_expanding(self.hotkey_combo)
+        self.hotkey_combo.setToolTip(
+            "Without a scan hotkey, popups only appear in auto scan mode with 'Show Popup without Scan Hotkey' enabled\nand the other hotkeys don't work")
+        hotkeys_layout.addRow("Scan:", self.hotkey_combo)
+
+        # these only work while the scan hotkey is held
+        self.selection_up_combo = self._create_selection_key_combo(config.hotkey_selection_up)
+        self.selection_up_combo.setToolTip("Selects the previous entry in the popup\nOnly works while holding the scan hotkey")
+        hotkeys_layout.addRow("Up:", self.selection_up_combo)
+
+        self.selection_down_combo = self._create_selection_key_combo(config.hotkey_selection_down)
+        self.selection_down_combo.setToolTip("Selects the next entry in the popup\nOnly works while holding the scan hotkey")
+        hotkeys_layout.addRow("Down:", self.selection_down_combo)
+
+        self.selection_copy_combo = self._create_selection_key_combo(config.hotkey_selection_copy)
+        self.selection_copy_combo.setToolTip("Copies the word of the selected entry to the clipboard\nOnly works while holding the scan hotkey")
+        hotkeys_layout.addRow("Copy:", self.selection_copy_combo)
+
+        self.selection_dictionary_combo = self._create_selection_key_combo(config.hotkey_selection_jisho)
+        self.selection_dictionary_combo.setToolTip("Opens the word of the selected entry in your browser\nOnly works while holding the scan hotkey")
+        hotkeys_layout.addRow("Open Dictionary:", self.selection_dictionary_combo)
+
+        self.dictionary_url_edit = QLineEdit(config.dictionary_url)
+        self.dictionary_url_edit.setToolTip("Website to open, {{word}} is replaced with the word of the selected entry")
+        hotkeys_layout.addRow("Dictionary URL:", self.dictionary_url_edit)
+
+        self.selection_anki_combo = self._create_selection_key_combo(config.hotkey_selection_anki)
+        self.selection_anki_combo.setToolTip(
+            "Opens the notes of the selected entry in the Anki browser, if it is marked with a \u2605\n"
+            "Only works while holding the scan hotkey")
+        hotkeys_layout.addRow("Anki Browser:", self.selection_anki_combo)
+
+        hotkeys_group.setLayout(hotkeys_layout)
+        self.tab_general_layout.addWidget(hotkeys_group)
+
+        # --- Group 3: Auto Scan Mode ---
         auto_group = QGroupBox("Auto Scan Mode")
         auto_layout = QFormLayout()
         self.form_layouts.append(auto_layout)
@@ -137,7 +201,7 @@ class SettingsDialog(QDialog):
             "Prevents auto ocr to occur with a high frequency\nCan reduce system load, but worsens perceived latency")
         auto_layout.addRow(self.auto_scan_interval_spin_label, self.auto_scan_interval_spin)
 
-        self.auto_scan_no_hotkey_check_label = QLabel("Show Popup without Hotkey:")
+        self.auto_scan_no_hotkey_check_label = QLabel("Show Popup without Scan Hotkey:")
         self.auto_scan_no_hotkey_check = QCheckBox()
         self.auto_scan_no_hotkey_check.setChecked(config.auto_scan_mode_lookups_without_hotkey)
         auto_layout.addRow(self.auto_scan_no_hotkey_check_label, self.auto_scan_no_hotkey_check)
@@ -145,7 +209,7 @@ class SettingsDialog(QDialog):
         auto_group.setLayout(auto_layout)
         self.tab_general_layout.addWidget(auto_group)
 
-        # --- Group 3: Popup Behavior ---
+        # --- Group 4: Popup Behavior ---
         behavior_group = QGroupBox("Popup Behavior")
         behavior_layout = QFormLayout()
         self.form_layouts.append(behavior_layout)
@@ -168,6 +232,11 @@ class SettingsDialog(QDialog):
         self.compact_check = QCheckBox()
         self.compact_check.setChecked(config.compact_mode)
         behavior_layout.addRow("Compact Mode:", self.compact_check)
+
+        self.animations_check = QCheckBox()
+        self.animations_check.setChecked(config.animations)
+        self.animations_check.setToolTip("Enables all animations of the popup")
+        behavior_layout.addRow("Animations:", self.animations_check)
 
         behavior_group.setLayout(behavior_layout)
         self.tab_general_layout.addWidget(behavior_group)
@@ -192,6 +261,11 @@ class SettingsDialog(QDialog):
         self.show_deconj_check.setChecked(config.show_deconjugation)
         vocab_layout.addRow("Show Deconjugation:", self.show_deconj_check)
 
+        self.show_pitch_accent_check = QCheckBox()
+        self.show_pitch_accent_check.setChecked(config.show_pitch_accent)
+        self.show_pitch_accent_check.setToolTip("Draws a line above kana with a high pitch and below kana with a low pitch")
+        vocab_layout.addRow("Show Pitch Accent:", self.show_pitch_accent_check)
+
         self.show_pos_check = QCheckBox()
         self.show_pos_check.setChecked(config.show_pos)
         vocab_layout.addRow("Show Part of Speech:", self.show_pos_check)
@@ -203,6 +277,51 @@ class SettingsDialog(QDialog):
         self.show_frequency_check = QCheckBox()
         self.show_frequency_check.setChecked(config.show_frequency)
         vocab_layout.addRow("Show Frequency:", self.show_frequency_check)
+
+        self.show_jlpt_check = QCheckBox()
+        self.show_jlpt_check.setChecked(config.show_jlpt_level)
+        vocab_layout.addRow("Show JLPT Level:", self.show_jlpt_check)
+
+        self.mark_common_check = QCheckBox()
+        self.mark_common_check.setChecked(config.mark_common_words)
+        self.mark_common_check.setToolTip("Marks common words with a pill and allows to dim uncommon words")
+        self.mark_common_check.toggled.connect(self._update_common_words_state)
+        vocab_layout.addRow("Mark Common Words:", self.mark_common_check)
+
+        self.common_threshold_spin_label = QLabel("Common Word Threshold:")
+        self.common_threshold_spin = QSpinBox()
+        self.common_threshold_spin.setRange(1, 999_999)
+        self.common_threshold_spin.setSingleStep(1000)
+        self.common_threshold_spin.setGroupSeparatorShown(True)
+        self.common_threshold_spin.setValue(config.common_word_threshold)
+        self.common_threshold_spin.setToolTip(
+            "Words with a frequency number below this are marked as common")
+        vocab_layout.addRow(self.common_threshold_spin_label, self.common_threshold_spin)
+
+        self.dim_uncommon_check_label = QLabel("Dim Uncommon Words:")
+        self.dim_uncommon_check = QCheckBox()
+        self.dim_uncommon_check.setChecked(config.dim_uncommon_words)
+        self.dim_uncommon_check.setToolTip(
+            "Dims words that are above the uncommon word threshold or have no frequency data")
+        self.dim_uncommon_check.toggled.connect(self._update_common_words_state)
+        vocab_layout.addRow(self.dim_uncommon_check_label, self.dim_uncommon_check)
+
+        self.uncommon_threshold_spin_label = QLabel("Uncommon Word Threshold:")
+        self.uncommon_threshold_spin = QSpinBox()
+        self.uncommon_threshold_spin.setRange(1, 999_999)
+        self.uncommon_threshold_spin.setSingleStep(10_000)
+        self.uncommon_threshold_spin.setGroupSeparatorShown(True)
+        self.uncommon_threshold_spin.setValue(config.uncommon_word_threshold)
+        self.uncommon_threshold_spin.setToolTip("Words with a frequency number above this are dimmed")
+        vocab_layout.addRow(self.uncommon_threshold_spin_label, self.uncommon_threshold_spin)
+
+        self.dimmed_opacity_spin_label = QLabel("Dimmed Opacity:")
+        self.dimmed_opacity_spin = QSpinBox()
+        self.dimmed_opacity_spin.setRange(10, 100)
+        self.dimmed_opacity_spin.setSingleStep(5)
+        self.dimmed_opacity_spin.setSuffix(" %")
+        self.dimmed_opacity_spin.setValue(config.dimmed_opacity_percent)
+        vocab_layout.addRow(self.dimmed_opacity_spin_label, self.dimmed_opacity_spin)
 
         vocab_group.setLayout(vocab_layout)
         self.tab_content_layout.addWidget(vocab_group)
@@ -227,7 +346,40 @@ class SettingsDialog(QDialog):
 
         kanji_group.setLayout(kanji_layout)
         self.tab_content_layout.addWidget(kanji_group)
+
+        # --- Group 3: Heisig Kanji ---
+        heisig_group = QGroupBox("Heisig Kanji")
+        heisig_layout = QFormLayout()
+        self.form_layouts.append(heisig_layout)
+
+        self.show_heisig_check = QCheckBox()
+        self.show_heisig_check.setChecked(config.show_heisig)
+        self.show_heisig_check.setToolTip(
+            "Shows the Remembering the Kanji keywords and frame numbers\nof the selected word on the right side of the popup")
+        heisig_layout.addRow("Show Heisig Sidebar:", self.show_heisig_check)
+
+        heisig_group.setLayout(heisig_layout)
+        self.tab_content_layout.addWidget(heisig_group)
+
+        # --- Group 4: Anki ---
+        self.anki_settings = AnkiSettings()
+        self.form_layouts.append(self.anki_settings.form_layout)
+        self.tab_content_layout.addWidget(self.anki_settings)
         self.tab_content_layout.addStretch()
+
+        # there can be any number of anki decks, so this tab has to be scrollable
+        self.tab_content_scroll = QScrollArea()
+        self.tab_content_scroll.setWidgetResizable(True)
+        self.tab_content_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tab_content_scroll.setWidget(self.tab_content)
+        # look like the other tabs: no border and no own background, which setWidget enables
+        self.tab_content_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.tab_content_scroll.viewport().setAutoFillBackground(False)
+        self.tab_content.setAutoFillBackground(False)
+        self.ignore_wheel_filter = IgnoreWheelFilter(self)
+        for spin_box in self.tab_content.findChildren(QAbstractSpinBox):
+            spin_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            spin_box.installEventFilter(self.ignore_wheel_filter)
 
         # ==========================================
         # TAB 3: Popup Appearance
@@ -316,7 +468,7 @@ class SettingsDialog(QDialog):
 
         # Add tabs to main layout
         self.tabs.addTab(self.tab_general, "General")
-        self.tabs.addTab(self.tab_content, "Popup Content")
+        self.tabs.addTab(self.tab_content_scroll, "Popup Content")
         self.tabs.addTab(self.tab_appearance, "Popup Appearance")
         main_layout.addWidget(self.tabs)
 
@@ -334,10 +486,18 @@ class SettingsDialog(QDialog):
         self._update_auto_scan_state(self.auto_scan_check.isChecked())
         self._update_glens_state(self.ocr_provider_combo.currentText())
         self._update_kanji_options_state(self.show_kanji_check.isChecked())
+        self._update_common_words_state()
 
     def _set_expanding(self, widget):
         """Helper to let a widget expand horizontally"""
         widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def _create_selection_key_combo(self, current_key):
+        combo = QComboBox()
+        combo.addItems([NO_HOTKEY, *SELECTION_KEYS])
+        combo.setCurrentIndex(combo.findText(current_key.lower()))  # stays empty if the key is not supported
+        self._set_expanding(combo)
+        return combo
 
     def _finalize_layout_styling(self):
         """ Sets all label columns to that width to align the controls perfectly"""
@@ -386,6 +546,17 @@ class SettingsDialog(QDialog):
         self.show_components_check.setEnabled(is_checked)
         self.lookup.clear_cache()
 
+    def _update_common_words_state(self):
+        """Grays out the common word options that currently have no effect."""
+        is_marking = self.mark_common_check.isChecked()
+        is_dimming = is_marking and self.dim_uncommon_check.isChecked()
+        for widget in (self.common_threshold_spin, self.common_threshold_spin_label,
+                       self.dim_uncommon_check, self.dim_uncommon_check_label):
+            widget.setEnabled(is_marking)
+        for widget in (self.uncommon_threshold_spin, self.uncommon_threshold_spin_label,
+                       self.dimmed_opacity_spin, self.dimmed_opacity_spin_label):
+            widget.setEnabled(is_dimming)
+
     def _mark_as_custom(self):
         if self.theme_combo.currentText() != "Custom":
             self.theme_combo.setCurrentText("Custom")
@@ -414,6 +585,29 @@ class SettingsDialog(QDialog):
             self._mark_as_custom()
 
     def save_and_accept(self):
+        selection_keys = [combo.currentText() for combo in
+                          (self.selection_up_combo, self.selection_down_combo, self.selection_copy_combo,
+                           self.selection_dictionary_combo, self.selection_anki_combo)]
+        used_keys = [key for key in selection_keys if key != NO_HOTKEY]
+        if '' in used_keys or len(set(used_keys)) < len(used_keys):
+            self.tabs.setCurrentWidget(self.tab_general)
+            QMessageBox.warning(self, f"{APP_NAME} Settings",
+                                "Please choose a different key for Up, Down, Copy, Open Dictionary and Anki Browser.")
+            return
+
+        dictionary_url = self.dictionary_url_edit.text().strip()
+        if not dictionary_url.lower().startswith(('http://', 'https://')) or '{{word}}' not in dictionary_url:
+            self.tabs.setCurrentWidget(self.tab_general)
+            QMessageBox.warning(self, f"{APP_NAME} Settings",
+                                "The dictionary URL has to start with http:// or https:// and contain {{word}}.")
+            return
+
+        anki_decks = self.anki_settings.get_decks()
+        if anki_decks is None:
+            self.tabs.setCurrentWidget(self.tab_content_scroll)
+            QMessageBox.warning(self, f"{APP_NAME} Settings", "Please select a deck and a field for each Anki deck.")
+            return
+
         # Update OCR Provider
         selected_provider = self.ocr_provider_combo.currentText()
         if selected_provider != config.ocr_provider:
@@ -421,6 +615,9 @@ class SettingsDialog(QDialog):
 
         # Update all other config values
         config.hotkey = self.hotkey_combo.currentText()
+        (config.hotkey_selection_up, config.hotkey_selection_down, config.hotkey_selection_copy,
+         config.hotkey_selection_jisho, config.hotkey_selection_anki) = selection_keys
+        config.dictionary_url = dictionary_url
         config.glens_low_bandwidth = self.glens_compression_check.isChecked()
         config.max_lookup_length = self.max_lookup_spin.value()
         config.auto_scan_mode = self.auto_scan_check.isChecked()
@@ -430,15 +627,25 @@ class SettingsDialog(QDialog):
 
         if IS_WINDOWS:
             config.magpie_compatibility = self.magpie_check.isChecked()
+            config.consume_hotkey_inputs = self.consume_hotkeys_check.isChecked()
         config.compact_mode = self.compact_check.isChecked()
+        config.animations = self.animations_check.isChecked()
         config.show_all_glosses = self.show_glosses_check.isChecked()
         config.show_deconjugation = self.show_deconj_check.isChecked()
+        config.show_pitch_accent = self.show_pitch_accent_check.isChecked()
         config.show_pos = self.show_pos_check.isChecked()
         config.show_tags = self.show_tags_check.isChecked()
         config.show_frequency = self.show_frequency_check.isChecked()
+        config.show_jlpt_level = self.show_jlpt_check.isChecked()
+        config.mark_common_words = self.mark_common_check.isChecked()
+        config.common_word_threshold = self.common_threshold_spin.value()
+        config.dim_uncommon_words = self.dim_uncommon_check.isChecked()
+        config.uncommon_word_threshold = self.uncommon_threshold_spin.value()
+        config.dimmed_opacity_percent = self.dimmed_opacity_spin.value()
         config.show_kanji = self.show_kanji_check.isChecked()
         config.show_examples = self.show_examples_check.isChecked()
         config.show_components = self.show_components_check.isChecked()
+        config.show_heisig = self.show_heisig_check.isChecked()
 
         selected_friendly_name = self.popup_position_combo.currentText()
         config.popup_position_mode = self.popup_mode_map.get(selected_friendly_name, "flip_vertically")
@@ -447,9 +654,13 @@ class SettingsDialog(QDialog):
         config.font_family = self.font_family_combo.currentFont().family()
         config.font_size_header = self.font_size_header_spin.value()
         config.font_size_definitions = self.font_size_def_spin.value()
+        config.anki_enabled = self.anki_settings.enabled_check.isChecked()
+        config.show_anki_status = self.anki_settings.show_status_check.isChecked()
+        set_configured_decks(anki_decks)
         config.save()
 
         # Tell the live components to re-apply settings
+        anki_words.reload()
         self.input_loop.reapply_settings()
         self.popup_window.reapply_settings()
         self.tray_icon.reapply_settings()

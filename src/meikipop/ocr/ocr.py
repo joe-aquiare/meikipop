@@ -32,13 +32,17 @@ class OcrProcessor(threading.Thread):
         logger.debug("OCR thread started.")
         while self.shared_state.running:
             try:
-                screenshot = self.shared_state.ocr_queue.get()
+                ocr_request = self.shared_state.ocr_queue.get()
                 if not self.shared_state.running: break
+                request_number, screenshot = ocr_request
 
                 logger.debug("OCR: Triggered!")
 
                 start_time = time.perf_counter()
-                ocr_result = self.ocr_backend.scan(screenshot)
+                try:
+                    ocr_result = self.ocr_backend.scan(screenshot)
+                finally:
+                    self.shared_state.last_ocr_response = request_number
                 logger.info(
                     f"{self.ocr_backend.NAME} found {len(ocr_result) if ocr_result else 0} paragraphs in {(time.perf_counter() - start_time):.3f}s.")
                 # todo keep last ocr result?

@@ -12,6 +12,8 @@ from meikipop.utils.paths import paths
 
 class TrayIcon(QSystemTrayIcon):
     def __init__(self, screen_manager, ocr_processor: OcrProcessor, popup_window, input_loop, lookup, parent=None):
+        self._settings_dialog = None  # only set while it is open
+
         # Resolve icon paths using
         icon_path = paths.get_resource_path('icon.ico')
         icon_inactive_path = paths.get_resource_path('icon.inactive.ico')
@@ -186,8 +188,20 @@ class TrayIcon(QSystemTrayIcon):
                 break
 
     def show_settings(self):
-        settings_dialog = SettingsDialog(self.ocr_processor, self.popup_window, self.input_loop, self.lookup, self)
-        settings_dialog.exec()
+        if self._settings_dialog:
+            # there should only be one, so bring it to the front
+            if self._settings_dialog.isMinimized():
+                self._settings_dialog.showNormal()
+            self._settings_dialog.raise_()
+            self._settings_dialog.activateWindow()
+            return
+
+        self._settings_dialog = SettingsDialog(
+            self.ocr_processor, self.popup_window, self.input_loop, self.lookup, self)
+        try:
+            self._settings_dialog.exec()
+        finally:
+            self._settings_dialog = None
 
     def prevent_ghost_icon_on_win(self):
         if IS_WINDOWS:

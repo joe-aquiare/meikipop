@@ -47,6 +47,7 @@ class ScreenManager(threading.Thread):
                     self._sleep_and_handle_loop_exit(1)
                     continue
                 self.shared_state.screenshot_trigger_event.wait()
+                self.shared_state.is_taking_screenshot = True
                 self.shared_state.screenshot_trigger_event.clear()
                 if not self.shared_state.running: break
                 logger.debug("Screenshot: Triggered!")
@@ -81,11 +82,14 @@ class ScreenManager(threading.Thread):
                 self.last_screenshot = screenshot
                 self.last_mouse_pos = self.input_loop.get_mouse_pos()
                 img = Image.frombytes("RGB", screenshot.size, screenshot.bgra, "raw", "BGRX")
-                self.shared_state.ocr_queue.put(img)
+                self.shared_state.last_ocr_request += 1
+                self.shared_state.ocr_queue.put((self.shared_state.last_ocr_request, img))
                 self.last_ocr_put_time = time.perf_counter()
             except:
                 logger.exception("An unexpected error occurred in the screenshot loop. Continuing...")
                 self._sleep_and_handle_loop_exit(1)
+            finally:
+                self.shared_state.is_taking_screenshot = False
         logger.debug("Screenshot thread stopped.")
 
     def take_screenshot(self):

@@ -98,7 +98,8 @@ here are some tips and recommendations:
 2.  the first time you run the app in `region` mode, you will be prompted to select an area of your screen to scan.
 3.  move your mouse over any japanese text on your screen.
 4.  a popup with dictionary entries will appear.
-5.  **right-click the system tray icon** to open the settings, reselect the scan region, change the ocr provider or quit the application.
+5.  while holding the hotkey (default: `shift`), press `s` / `w` to move the selection down / up, `c` to copy the selected word and `d` to open it in your browser (default: [jisho.org](https://jisho.org)). all of these keys and the url of the website can be changed in the settings.
+6.  **right-click the system tray icon** to open the settings, reselect the scan region, change the ocr provider or quit the application.
 
 ## configuration
 
@@ -158,6 +159,18 @@ meikipop import-yomitan-dict-html my_yomitan_dict.zip
 meikipop import-yomitan-dict-text my_yomitan_dict.zip
 # or import multiple dictionaries at once
 meikipop import-yomitan-dict-text dict1.zip dict2.zip
+```
+
+## anki
+
+meikipop can mark words that already exist in your anki decks with a ★. this requires anki to be running with the [ankiconnect](https://ankiweb.net/shared/info/2055492159) add-on. enable it in the settings under "popup content" and select the decks and the fields that contain the word. press `a` while holding the hotkey to open the notes of the selected word in the anki browser.
+
+## pitch accents
+
+meikipop can draw the pitch accent of words above and below their kana. the accents are extracted from [unidic](https://clrd.ninjal.ac.jp/unidic/) (copyright the unidic consortium, used under the bsd license). if you are running from source, you need to create the data once:
+
+```bash
+meikipop build-pitch-accents
 ```
 
 ## license
