@@ -2,23 +2,24 @@
 import logging
 import math
 import queue
+import re
 import threading
 from html import escape
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Union
 from urllib.parse import quote
 
 from PyQt6.QtCore import QEasingCurve, QObject, QTimer, QPoint, QRectF, QSize, QUrl, QVariantAnimation
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import (QAbstractTextDocumentLayout, QColor, QCursor, QDesktopServices, QFont, QFontMetrics,
-                         QImage, QPainter, QPalette, QTextCharFormat, QTextCursor, QTextDocument)
-from PyQt6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QFrame, QApplication
+                         QImage, QPainter, QPainterPath, QPalette, QTextCharFormat, QTextCursor, QTextDocument)
+from PyQt6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QApplication
 
 from meikipop.config.config import config, IS_MACOS
 from meikipop.dictionary.anki import AnkiError, anki_words, open_browser
 from meikipop.dictionary.customdict import DEFAULT_FREQ
 from meikipop.dictionary.heisig import HeisigKanji, get_heisig_kanji
 from meikipop.dictionary.jlpt import get_jlpt_level
-from meikipop.dictionary.lookup import DictionaryEntry, KanjiEntry
+from meikipop.dictionary.lookup import DictionaryEntry, KanjiEntry, ResultPage
 from meikipop.dictionary.pitch_accent import get_pitch_accent, get_pitch_levels, load_pitch_accents, split_morae
 from meikipop.gui.input import NO_HOTKEY
 from meikipop.gui.loading_cursor import LoadingCursor
@@ -48,6 +49,8 @@ HEISIG_ANIMATION_MS = 100
 FADE_IN_MS = 100
 
 PILL_IMAGE = 'pill'
+
+NO_RESULTS_TEXT = "No results."
 
 HEISIG_BOX_SIZE = 100
 
@@ -100,6 +103,26 @@ class Animation:
 
     def stop(self):
         self._animation.stop()
+
+
+MIN_MAX_POPUP_WIDTH = 300
+
+
+def get_max_popup_width() -> int:
+    """Uses 40% of the screen until the user chooses a width."""
+    width = config.max_popup_width or int(QApplication.primaryScreen().geometry().width() * 0.4)
+    return max(width, MIN_MAX_POPUP_WIDTH)
+
+
+BLOCK_TAG_REGEX = re.compile(r'<(div|p|br|ul|ol|li|table|tr)\b', re.IGNORECASE)
+
+
+def format_gloss(gloss: str) -> str:
+    """Html ignores line breaks in plain text. Glosses with their own layout don't rely on them."""
+    if '\n' not in gloss or BLOCK_TAG_REGEX.search(gloss):
+        return gloss
+    separator = ' ' if config.compact_mode else '<br>'
+    return separator.join(line.strip() for line in gloss.splitlines() if line.strip())
 
 
 def get_word(entry) -> str:
@@ -199,8 +222,44 @@ class Pill:
         draw_document(document, painter)
         painter.end()
 
-    def draw(self, painter: QPainter, x: float, baseline: float):
+    def draw(self, painter: QPainter, x: float, baseline: float, width: int):
         painter.drawImage(QPoint(round(x), round(baseline) + self.OFFSET_Y - self._baseline), self._image)
+
+
+def elide_text(text: str, font_size: int, max_width: int) -> str:
+    font = QFont(config.font_family)
+    font.setPixelSize(font_size)
+    return QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, max(max_width, 0))
+
+
+class SectionDivider:
+    """
+    A horizontal line with the number or name of a dictionary, above the definitions of this dictionary.
+    Like the pills, it is drawn on top of an invisible image, which is on its own line.
+    """
+    HEIGHT = 16
+    LABEL_LEFT = 12
+    MIN_LINE_WIDTH = 20  # on the right side of the label
+
+    def __init__(self, label: str):
+        self.html = f'<div><img src="{PILL_IMAGE}" width="1" height="{self.HEIGHT}"></div>'
+        self._label = label
+
+    def draw(self, painter: QPainter, x: float, baseline: float, width: int):
+        label = elide_text(self._label, CORNER_NUMBER_SIZE, width - self.LABEL_LEFT - 4 - self.MIN_LINE_WIDTH)
+        document = create_document(
+            f'<div style="font-size:{CORNER_NUMBER_SIZE}px; white-space:nowrap;">{escape(label)}</div>')
+        line_left = self.LABEL_LEFT + math.ceil(document.idealWidth()) + 4
+
+        center = round(baseline - self.HEIGHT / 2)
+        color = QColor("#555")
+        painter.fillRect(0, center, self.LABEL_LEFT - 4, SEPARATOR_THICKNESS, color)
+        painter.fillRect(line_left, center, max(width - line_left, 0), SEPARATOR_THICKNESS, color)
+        painter.save()
+        painter.setOpacity(painter.opacity() * CORNER_NUMBER_OPACITY)
+        painter.translate(self.LABEL_LEFT, round(center - document.size().height() / 2))
+        draw_document(document, painter)
+        painter.restore()
 
 
 def get_utf16_length(text: str) -> int:
@@ -274,7 +333,7 @@ class EntryContent:
     even margins, top and height describe the area that is actually covered by glyphs.
     """
 
-    def __init__(self, html: str, pills: Optional[List[Pill]] = None,
+    def __init__(self, html: str, pills: Optional[List[Union[Pill, SectionDivider]]] = None,
                  pitch_line: Optional[PitchLine] = None, index: Optional[int] = None):
         self.document = create_document(html)
         self._pitch_line = pitch_line
@@ -314,7 +373,7 @@ class EntryContent:
     def draw(self, painter: QPainter):
         draw_document(self.document, painter)
         for pill, (x, baseline) in zip(self._pills, self._pill_positions):
-            pill.draw(painter, x, baseline)
+            pill.draw(painter, x, baseline, self._width)
         for part in self._pitch_line_parts:
             painter.fillRect(part, self._pitch_line.color)
 
@@ -442,6 +501,7 @@ class EntryList(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._highlight_alpha = SELECTION_ALPHA
+        self._is_highlight_visible = True
         # top and bottom of the highlight
         self._start = (0.0, 0.0)
         self._target = (0.0, 0.0)
@@ -465,6 +525,10 @@ class EntryList(QWidget):
         else:
             self._set_move_progress(1.0)
 
+    def set_highlight_visible(self, is_visible: bool):
+        self._is_highlight_visible = is_visible
+        self.update()
+
     def set_highlight_alpha(self, alpha: int):
         self._highlight_alpha = alpha
         self.update()
@@ -487,6 +551,8 @@ class EntryList(QWidget):
         self.update()
 
     def paintEvent(self, event):
+        if not self._is_highlight_visible:
+            return
         top, bottom = self._current
         color = QColor(config.color_highlight_word)
         color.setAlpha(self._highlight_alpha)
@@ -772,6 +838,123 @@ class FetchingWindow(QWidget):
         painter.end()
 
 
+class PopupFrame(QWidget):
+    """
+    Draws the background and border of the popup, including the tabs of the dictionaries on top of it.
+    The active tab is connected to the popup.
+    """
+    BORDER = 1
+    CORNER_RADIUS = 8
+    MIN_TAB_WIDTH = 40
+    MAX_TAB_WIDTH = 180
+    TAB_PADDING = 10
+    TAB_HEIGHT = 17
+    TAB_RADIUS = 6
+    INACTIVE_TAB_OPACITY = 0.1  # of the foreground color on top of the background
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._tab_labels: List[str] = []
+        self._tab_edges: List[int] = [0]  # left edge of each tab and the right edge of the last one
+        self._active_tab = 0
+
+    def set_tabs(self, labels: List[str], active_tab: int):
+        font = QFont(config.font_family)
+        font.setPixelSize(CORNER_NUMBER_SIZE)
+        metrics = QFontMetrics(font)
+        widths = [max(self.MIN_TAB_WIDTH, min(metrics.horizontalAdvance(label) + 2 * self.TAB_PADDING + 2,
+                                              self.MAX_TAB_WIDTH)) for label in labels]
+        # shorten the longest names until all tabs fit into the popup
+        max_width = self.MAX_TAB_WIDTH
+        while sum(widths) > get_max_popup_width() - 2 * self.CORNER_RADIUS and max_width > self.MIN_TAB_WIDTH:
+            max_width -= 1
+            widths = [min(width, max_width) for width in widths]
+
+        self._tab_edges = [0]
+        for width in widths:
+            self._tab_edges.append(self._tab_edges[-1] + width)
+        self._tab_labels = labels
+        self._active_tab = active_tab
+        self.update()
+
+    @property
+    def tabs_height(self) -> int:
+        return self.TAB_HEIGHT if self._tab_labels else 0
+
+    @property
+    def tabs_width(self) -> int:
+        return self._tab_edges[-1]
+
+    def _add_tab(self, path: QPainterPath, index: int, top: float):
+        """Continues the path from the bottom left to the bottom right corner of a tab."""
+        left, right = self._tab_edges[index], self._tab_edges[index + 1]
+        path.lineTo(left, self.TAB_RADIUS)
+        path.quadTo(left, 0, left + self.TAB_RADIUS, 0)
+        path.lineTo(right - self.TAB_RADIUS, 0)
+        path.quadTo(right, 0, right, self.TAB_RADIUS)
+        path.lineTo(right, top)
+
+    def _create_body_path(self, width: float, height: float) -> QPainterPath:
+        radius = self.CORNER_RADIUS
+        top = self.tabs_height
+        path = QPainterPath()
+        if self._tab_labels:
+            path.moveTo(0, top)
+            path.lineTo(self._tab_edges[self._active_tab], top)
+            self._add_tab(path, self._active_tab, top)
+        else:
+            path.moveTo(0, radius)
+            path.quadTo(0, 0, radius, 0)
+        path.lineTo(width - radius, top)
+        path.quadTo(width, top, width, top + radius)
+        path.lineTo(width, height - radius)
+        path.quadTo(width, height, width - radius, height)
+        path.lineTo(radius, height)
+        path.quadTo(0, height, 0, height - radius)
+        path.closeSubpath()
+        return path
+
+    def paintEvent(self, event):
+        background = QColor(config.color_background)
+        background.setAlpha(config.background_opacity)
+        overlay = QColor(config.color_foreground)
+        overlay.setAlphaF(self.INACTIVE_TAB_OPACITY)
+        border = QColor("#555")
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(0.5, 0.5)  # draws lines on whole pixels
+        for index in range(len(self._tab_labels)):
+            if index == self._active_tab:
+                continue
+            path = QPainterPath()
+            path.moveTo(self._tab_edges[index], self.TAB_HEIGHT)
+            self._add_tab(path, index, self.TAB_HEIGHT)
+            painter.fillPath(path, background)
+            painter.fillPath(path, overlay)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(border)
+            painter.drawPath(path)
+
+        # after the other tabs, because it is in front of them
+        painter.setBrush(background)
+        painter.setPen(border)
+        painter.drawPath(self._create_body_path(self.width() - 1, self.height() - 1))
+
+        painter.setOpacity(CORNER_NUMBER_OPACITY)
+        for index, label in enumerate(self._tab_labels):
+            left, right = self._tab_edges[index], self._tab_edges[index + 1]
+            label = elide_text(label, CORNER_NUMBER_SIZE, right - left - 2 * self.TAB_PADDING)
+            document = create_document(
+                f'<div style="font-size:{CORNER_NUMBER_SIZE}px; white-space:nowrap;">{escape(label)}</div>')
+            painter.save()
+            painter.translate(round((left + right) / 2 - document.idealWidth() / 2),
+                              round((self.TAB_HEIGHT - document.size().height()) / 2))
+            draw_document(document, painter)
+            painter.restore()
+        painter.end()
+
+
 class Popup(QWidget):
     def __init__(self, shared_state, input_loop):
         super().__init__()
@@ -806,12 +989,10 @@ class Popup(QWidget):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(0, 0, 0, 0)
 
-        self.frame = QFrame()
-        self._apply_frame_stylesheet()
+        self.frame = PopupFrame()
         main_layout.addWidget(self.frame)
 
-        frame_layout = QVBoxLayout(self.frame)
-        frame_layout.setContentsMargins(MARGIN, MARGIN, MARGIN, MARGIN)
+        frame_layout = self.frame_layout = QVBoxLayout(self.frame)
         frame_layout.setSpacing(0)
 
         main_area_layout = QHBoxLayout()
@@ -835,6 +1016,9 @@ class Popup(QWidget):
         self.entry_widgets = []  # reused between lookups, surplus widgets are hidden
         self._displayed_entries = []
         self._selected_index = 0
+        self._pages: List[ResultPage] = []
+        self._search_text = ''
+        self._active_tab = 0  # is kept for the next lookup
         self._anki_errors = queue.SimpleQueue()  # filled by background threads
 
         # only the first popup after pressing the scan hotkey fades in
@@ -846,22 +1030,10 @@ class Popup(QWidget):
 
         self.hide()
 
-    def _apply_frame_stylesheet(self):
-        bg_color = QColor(config.color_background)
-        r, g, b = bg_color.red(), bg_color.green(), bg_color.blue()
-        a = config.background_opacity
-        self.frame.setStyleSheet(f"""
-            QFrame {{
-                background-color: rgba({r}, {g}, {b}, {a});
-                color: {config.color_foreground};
-                border-radius: 8px;
-                border: 1px solid #555;
-            }}
-        """)
-
-    def set_latest_data(self, entries, search_text):
+    def set_latest_data(self, pages, search_text):
+        has_results = any(page.entries for page in pages or [])
         with self._data_lock:
-            self._latest_data = (entries, search_text) if entries else None
+            self._latest_data = (pages, search_text) if has_results else None
 
     def get_latest_data(self):
         with self._data_lock:
@@ -874,11 +1046,9 @@ class Popup(QWidget):
         if latest_data and (latest_data != self._last_latest_data or is_outdated):
             # update popup content
             self._displayed_anki_version = anki_words.version
-            entries, search_text = latest_data
-            entry_contents, new_size, status_content = self._calculate_content_and_size(entries, search_text)
-            self._display_entries(entries, entry_contents)
-            self.status_bar.set_content(status_content)
-            self.setFixedSize(new_size)
+            self._pages, self._search_text = latest_data
+            self._active_tab = min(self._active_tab, len(self._pages) - 1)
+            self._display_active_page()
         self._last_latest_data = latest_data
 
         is_hotkey_down = self.input_loop.is_virtual_hotkey_down()
@@ -900,6 +1070,29 @@ class Popup(QWidget):
         mouse_pos = QCursor.pos()
         self.move_to(mouse_pos.x(), mouse_pos.y())
         self._update_fetching_window(is_fetching, mouse_pos)
+
+    def _display_active_page(self):
+        labels = [self._get_dictionary_label(page.number) for page in self._pages]
+        self.frame.set_tabs(labels if len(labels) > 1 else [], self._active_tab)
+        margin = MARGIN + PopupFrame.BORDER
+        self.frame_layout.setContentsMargins(margin, margin + self.frame.tabs_height, margin, margin)
+
+        entries = self._pages[self._active_tab].entries
+        entry_contents, new_size, status_content = self._calculate_content_and_size(entries, self._search_text)
+        self._display_entries(entries, entry_contents)
+        self.status_bar.set_content(status_content)
+        self.setFixedSize(new_size)
+
+    def _get_dictionary_label(self, number: int) -> str:
+        if config.display_dictionary_names and self._pages:
+            return self._pages[0].titles.get(number, str(number))
+        return str(number)
+
+    def _change_tab(self, offset: int):
+        new_tab = max(0, min(self._active_tab + offset, len(self._pages) - 1))
+        if new_tab != self._active_tab:
+            self._active_tab = new_tab
+            self._display_active_page()
 
     def _update_fetching_window(self, is_fetching: bool, mouse_pos: QPoint):
         if is_fetching:
@@ -926,7 +1119,8 @@ class Popup(QWidget):
 
         for i, widget in enumerate(self.entry_widgets):
             if i < len(entry_contents):
-                widget.set_content(entry_contents[i], has_separator=i > 0, opacity=get_entry_opacity(entries[i]))
+                opacity = get_entry_opacity(entries[i]) if entries else 1.0  # there is still a text without entries
+                widget.set_content(entry_contents[i], has_separator=i > 0, opacity=opacity)
             widget.setVisible(i < len(entry_contents))
 
         self._displayed_entries = entries
@@ -939,6 +1133,7 @@ class Popup(QWidget):
         self.entry_list.set_highlight_alpha(SELECTION_ALPHA)
         is_moving = animate and index != self._selected_index
         self._selected_index = index
+        self.entry_list.set_highlight_visible(bool(self._displayed_entries))
         if self._displayed_entries:
             bottom = sum(widget.total_height for widget in self.entry_widgets[:index + 1])
             widget = self.entry_widgets[index]
@@ -981,10 +1176,15 @@ class Popup(QWidget):
                 action = self.input_loop.selection_actions.get_nowait()
             except queue.Empty:
                 return
-            if not self.is_visible or not self._displayed_entries:
+            if not self.is_visible:
                 continue
-
-            if action == 'up':
+            if action == 'tab_left':
+                self._change_tab(-1)
+            elif action == 'tab_right':
+                self._change_tab(1)
+            elif not self._displayed_entries:
+                continue
+            elif action == 'up':
                 self._select_entry(max(self._selected_index - 1, 0), animate=True)
             elif action == 'down':
                 self._select_entry(min(self._selected_index + 1, len(self._displayed_entries) - 1), animate=True)
@@ -1081,6 +1281,28 @@ class Popup(QWidget):
         </div>
         """
 
+    @staticmethod
+    def _render_senses(senses: list) -> str:
+        sense_parts = []
+        for idx, sense in enumerate(senses):
+            glosses = [format_gloss(gloss) for gloss in sense.get('glosses', [])]
+            glosses_str = ""
+            if glosses:
+                glosses_str = ", ".join(glosses) if config.show_all_glosses else glosses[0]
+            pos_list = sense.get('pos', [])
+            tags_list = sense.get('tags', [])
+            sense_html = f"<b>({idx + 1})</b> " if config.show_all_glosses else ""
+            if config.show_pos and pos_list:
+                pos_str = f' ({", ".join(pos_list)})'
+                sense_html += f'<span style="color:{config.color_foreground}; opacity:0.7;"><i>{pos_str}</i></span> '
+            if config.show_tags and tags_list:
+                tags_str = f' [{", ".join(tags_list)}]'
+                sense_html += f'<span style="color:{config.color_foreground}; font-size:{config.font_size_definitions - 2}px; opacity:0.7;">{tags_str}</span> '
+            sense_html += glosses_str
+            sense_parts.append(sense_html)
+        separator = "; " if config.compact_mode else "<br>"
+        return f'<span style="font-size:{config.font_size_definitions}px;">{separator.join(sense_parts)}</span>'
+
     def _calculate_content_and_size(self, entries: List[DictionaryEntry], search_text: str) -> tuple[
         List[EntryContent], QSize, StatusContent]:
         """Returns the laid out content of each entry, the resulting size of the popup and the content of the status bar."""
@@ -1118,45 +1340,42 @@ class Popup(QWidget):
             if config.show_frequency and entry.freq < 999_999:
                 header_html += f' <span style="color:{config.color_foreground}; font-size:{config.font_size_definitions - 2}px; opacity:0.6;">#{entry.freq}</span>'
             header_html += get_anki_marker(entry)
-            def_text_parts_html = []
-            for idx, sense in enumerate(entry.senses):
-                glosses = sense.get('glosses', [])
-                glosses_str = ""
-                if glosses:
-                    glosses_str = ", ".join(glosses) if config.show_all_glosses else sense.get('glosses')[0]
-                pos_list  = sense.get('pos', [])
-                tags_list = sense.get('tags', [])
-                sense_html = f"<b>({idx + 1})</b> " if config.show_all_glosses else ""
-                if config.show_pos and pos_list:
-                    pos_str = f' ({", ".join(pos_list)})'
-                    sense_html += f'<span style="color:{config.color_foreground}; opacity:0.7;"><i>{pos_str}</i></span> '
-                if config.show_tags and tags_list:
-                    tags_str = f' [{", ".join(tags_list)}]'
-                    sense_html += f'<span style="color:{config.color_foreground}; font-size:{config.font_size_definitions - 2}px; opacity:0.7;">{tags_str}</span> '
-                sense_html += glosses_str
-                def_text_parts_html.append(sense_html)
+            if entry.sections:
+                definitions_html = ''
+                for number, senses in entry.sections:
+                    divider = SectionDivider(self._get_dictionary_label(number))
+                    pills.append(divider)
+                    definitions_html += f'{divider.html}<div>{self._render_senses(senses)}</div>'
+            else:
+                definitions_html = f'{" " if config.compact_mode else "<br>"}{self._render_senses(entry.senses)}'
+            all_html_parts.append(f"{header_html}{definitions_html}")
 
-            separator = "; " if config.compact_mode else "<br>"
-            full_def_text_html = separator.join(def_text_parts_html)
-            definitions_html_final = f'{" " if config.compact_mode else "<br>"}<span style="font-size:{config.font_size_definitions}px;">{full_def_text_html}</span>'
-            all_html_parts.append(f"{header_html}{definitions_html_final}")
+        if not entries:
+            all_html_parts.append(f'<div style="font-size:{config.font_size_definitions}px;">{NO_RESULTS_TEXT}</div>')
+            pitch_lines.append(None)
+            entry_pills.append([])
 
-        border_width = 1
+        border_width = PopupFrame.BORDER
         horizontal_padding = (MARGIN * 2) + (border_width * 2) + (MARGIN * 2)  # popup, border and entry
         vertical_padding = (MARGIN * 2) + (border_width * 2)
 
-        max_heisig_kanji = max(len(get_sidebar_kanji(entry)) for entry in entries)
+        max_heisig_kanji = max((len(get_sidebar_kanji(entry)) for entry in entries), default=0)
         if max_heisig_kanji:
             horizontal_padding += HeisigPanel.WIDTH
 
-        # as wide as the widest entry, but at most 40% of the screen
-        max_content_width = int(QApplication.primaryScreen().geometry().width() * 0.4) - horizontal_padding
+        # as wide as the widest entry, but not wider than the configured maximum
+        max_content_width = get_max_popup_width() - horizontal_padding
         entry_contents = [EntryContent(html, pills, pitch_line, index) for index, (html, pills, pitch_line)
                           in enumerate(zip(all_html_parts, entry_pills, pitch_lines), start=1)]
+        if not entries:
+            entry_contents = [EntryContent(all_html_parts[0])]
         content_width = max(content.natural_width for content in entry_contents)
         min_status_width = StatusContent.get_min_width() - (HeisigPanel.WIDTH if max_heisig_kanji else 0)
-        content_width = max(min(content_width, max_content_width), 200, min_status_width,
+        content_width = max(content_width, 200, min_status_width,
                             self._create_key_hint(config.anki_enabled).natural_width + 2 * MARGIN)
+        # all tabs have to stay visible, even if this exceeds the maximum
+        content_width = max(min(content_width, max_content_width),
+                            self.frame.tabs_width + 2 * PopupFrame.CORNER_RADIUS - horizontal_padding)
         for content in entry_contents:
             content.set_width(content_width, pixel_ratio)
 
@@ -1169,7 +1388,7 @@ class Popup(QWidget):
         status_content = StatusContent(len(entries), search_text, status_width, pixel_ratio)
         final_height += SEPARATOR_SIZE + status_content.height
 
-        final_size = QSize(final_width, final_height + vertical_padding)
+        final_size = QSize(final_width, final_height + vertical_padding + self.frame.tabs_height)
         return entry_contents, final_size, status_content
 
     def move_to(self, x, y):
@@ -1298,7 +1517,7 @@ class Popup(QWidget):
 
     def reapply_settings(self):
         logger.debug("Popup: Re-applying settings.")
-        self._apply_frame_stylesheet()
+        self.frame.update()
         self._last_latest_data = None  # rebuild the content even if the looked up word stays the same
 
     def _store_active_window_on_mac(self):

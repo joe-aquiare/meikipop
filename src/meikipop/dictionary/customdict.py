@@ -40,7 +40,8 @@ class Dictionary:
 
         self._is_loaded = False
 
-    def load_dictionary(self, file_path: str) -> bool:
+    def load_dictionary(self, file_path: str, is_default: bool = True) -> bool:
+        """The default dictionary gets downloaded if it doesn't exist and validated if it changed."""
         if self._is_loaded:
             return True
         logger.info(f"Loading dictionary from '{file_path}'")
@@ -60,14 +61,17 @@ class Dictionary:
                 f"Dictionary loaded in {time.perf_counter() - start:.2f}s"
                 f"({len(self.entries)} core entries, {n_refs} lookup refs)"
             )
-            if config.validated_dict_ts != dict_ts:
+            if is_default and config.validated_dict_ts != dict_ts:
                 issues = self._validate()
                 config.validated_dict_ts = dict_ts if issues == 0 else -1
                 config.save()
             return True
         except FileNotFoundError:
+            if not is_default:
+                logger.error(f"Dictionary file '{file_path}' not found.")
+                return False
             logger.warning(f"Dictionary file not found. Trying download...")
-            if self._download_dictionary():
+            if self.download_dictionary():
                 return self.load_dictionary(file_path)  # retry once after download
             logger.error(
                 "Dictionary could not be downloaded. "
@@ -78,7 +82,8 @@ class Dictionary:
             logger.error(f"Failed to load dictionary: {e}")
             return False
 
-    def _download_dictionary(self) -> bool:
+    @staticmethod
+    def download_dictionary() -> bool:
         try:
             with urllib.request.urlopen(DICT_URL) as response:
                 data = response.read()

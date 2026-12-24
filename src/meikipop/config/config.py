@@ -36,6 +36,8 @@ class Config:
             'hotkey_selection_copy': 'c',
             'hotkey_selection_jisho': 'd',  # opens dictionary_url
             'hotkey_selection_anki': 'a',
+            'hotkey_tab_left': 'q',
+            'hotkey_tab_right': 'e',
             'dictionary_url': 'https://jisho.org/search/{{word}}',
             'scan_region': 'region',
             'max_lookup_length': 25,
@@ -46,7 +48,9 @@ class Config:
             'auto_scan_interval_seconds': 0.5,
             'auto_scan_on_mouse_move': True,
             'magpie_compatibility': True,
-            'validated_dict_ts': -1
+            'validated_dict_ts': -1,
+            'combine_dictionaries': True,
+            'display_dictionary_names': False
         },
         'Theme': {
             'theme_name': 'Nazeka',
@@ -55,6 +59,7 @@ class Config:
             'font_size_header': 18,
             'compact_mode': True,
             'animations': True,
+            'max_popup_width': 0,  # in pixels, 0 if it was never set
             'show_all_glosses': False,
             'show_deconjugation': False,
             'show_pitch_accent': True,

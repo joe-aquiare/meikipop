@@ -25,7 +25,6 @@ it is heavily inspired by the philosophy of [Nazeka](https://github.com/wareya/n
 to maintain this focus, there are a few things meikipop is **not**:
 
 *   **it is not an srs-mining tool.** meikipop does not include functionality to automatically create flashcards for programs like anki.
-*   **it is not a multi-dictionary tool.** while meikipops lets you import yomitan dictionaries, it is designed to run best with a single, semi-custom jmdict+kanjidic dictionary. 
 
 ## installation
 
@@ -150,7 +149,9 @@ in case you want to update your dictionary you can simply run:
 meikipop build-dict
 ```
 
-if you want to import a yomitan dictionary that is possible as well. you can import multiple yomitan dictionaries at once, but be aware that this will overwrite your default dictionary:
+you can manage your dictionaries in the settings under "dictionaries". there you can add yomitan dictionaries, change their order or remove them. their results are either combined or shown in separate tabs, which you can switch with `q` / `e` while holding the hotkey.
+
+it is also possible to import yomitan dictionaries with the command line, but be aware that this will overwrite your default dictionary:
 
 ```bash
 # try to keep as much of the dictionary's original formatting

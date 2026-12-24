@@ -267,10 +267,11 @@ class StructuredContentConverter:
         inner = self._node_to_html(content)
 
         # ── No-op wrapper collapsing ──────────────────────────────────────
-        # If a span or div carries no style and no data, it is a structural
+        # If a span carries no style and no data, it is a structural
         # no-op. Drop the wrapper entirely to keep the HTML lean.
         # We still process the children above so inner is always correct.
-        if not style and tag in ('span', 'div'):
+        # This doesn't apply to divs, because they start a new line.
+        if not style and tag == 'span':
             data = node.get('data', {})
             if not (isinstance(data, dict) and data):
                 return inner

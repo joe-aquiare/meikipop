@@ -11,8 +11,9 @@ from meikipop.dictionary.anki import anki_words, set_configured_decks
 from meikipop.dictionary.lookup import Lookup
 from meikipop.config.config import config, APP_NAME, IS_WINDOWS
 from meikipop.gui.anki_settings import AnkiSettings
+from meikipop.gui.dictionary_settings import DictionarySettings
 from meikipop.gui.input import InputLoop, NO_HOTKEY, SELECTION_KEYS
-from meikipop.gui.popup import Popup
+from meikipop.gui.popup import get_max_popup_width, MIN_MAX_POPUP_WIDTH, Popup
 from meikipop.ocr.ocr import OcrProcessor
 
 THEMES = {
@@ -45,6 +46,9 @@ THEMES = {
 }
 
 
+WINDOW_HEIGHT = 600  # the content of the tabs can be scrolled
+
+
 class IgnoreWheelFilter(QObject):
     """Prevents values from being changed by accident while scrolling through a tab."""
 
@@ -68,6 +72,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle(f"{APP_NAME} Settings")
         self.setWindowIcon(QIcon("icon.ico"))
         self.setMinimumWidth(400)
+        self.setFixedHeight(WINDOW_HEIGHT)
 
         # Keep track of all form layouts to unify their spacing later
         self.form_layouts = []
@@ -168,6 +173,18 @@ class SettingsDialog(QDialog):
             "Only works while holding the scan hotkey")
         hotkeys_layout.addRow("Anki Browser:", self.selection_anki_combo)
 
+        self.tab_left_combo = self._create_selection_key_combo(config.hotkey_tab_left)
+        self.tab_left_combo.setToolTip(
+            "Shows the results of the previous dictionary, if dictionaries are not combined\n"
+            "Only works while holding the scan hotkey")
+        hotkeys_layout.addRow("Tab Left:", self.tab_left_combo)
+
+        self.tab_right_combo = self._create_selection_key_combo(config.hotkey_tab_right)
+        self.tab_right_combo.setToolTip(
+            "Shows the results of the next dictionary, if dictionaries are not combined\n"
+            "Only works while holding the scan hotkey")
+        hotkeys_layout.addRow("Tab Right:", self.tab_right_combo)
+
         hotkeys_group.setLayout(hotkeys_layout)
         self.tab_general_layout.addWidget(hotkeys_group)
 
@@ -232,11 +249,6 @@ class SettingsDialog(QDialog):
         self.compact_check = QCheckBox()
         self.compact_check.setChecked(config.compact_mode)
         behavior_layout.addRow("Compact Mode:", self.compact_check)
-
-        self.animations_check = QCheckBox()
-        self.animations_check.setChecked(config.animations)
-        self.animations_check.setToolTip("Enables all animations of the popup")
-        behavior_layout.addRow("Animations:", self.animations_check)
 
         behavior_group.setLayout(behavior_layout)
         self.tab_general_layout.addWidget(behavior_group)
@@ -367,20 +379,6 @@ class SettingsDialog(QDialog):
         self.tab_content_layout.addWidget(self.anki_settings)
         self.tab_content_layout.addStretch()
 
-        # there can be any number of anki decks, so this tab has to be scrollable
-        self.tab_content_scroll = QScrollArea()
-        self.tab_content_scroll.setWidgetResizable(True)
-        self.tab_content_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.tab_content_scroll.setWidget(self.tab_content)
-        # look like the other tabs: no border and no own background, which setWidget enables
-        self.tab_content_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.tab_content_scroll.viewport().setAutoFillBackground(False)
-        self.tab_content.setAutoFillBackground(False)
-        self.ignore_wheel_filter = IgnoreWheelFilter(self)
-        for spin_box in self.tab_content.findChildren(QAbstractSpinBox):
-            spin_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            spin_box.installEventFilter(self.ignore_wheel_filter)
-
         # ==========================================
         # TAB 3: Popup Appearance
         # ==========================================
@@ -464,12 +462,42 @@ class SettingsDialog(QDialog):
 
         color_group.setLayout(color_layout)
         self.tab_appearance_layout.addWidget(color_group)
+
+        # --- Group 4: Misc. ---
+        misc_group = QGroupBox("Misc.")
+        misc_layout = QFormLayout()
+        self.form_layouts.append(misc_layout)
+
+        self.max_popup_width_spin = QSpinBox()
+        self.max_popup_width_spin.setRange(MIN_MAX_POPUP_WIDTH, 10_000)
+        self.max_popup_width_spin.setSingleStep(50)
+        self.max_popup_width_spin.setSuffix(" px")
+        self.max_popup_width_spin.setValue(get_max_popup_width())
+        self.max_popup_width_spin.setToolTip("Longer lines are wrapped. Popups with less text are still narrower.")
+        misc_layout.addRow("Max Popup Width:", self.max_popup_width_spin)
+
+        self.animations_check = QCheckBox()
+        self.animations_check.setChecked(config.animations)
+        self.animations_check.setToolTip("Enables all animations of the popup")
+        misc_layout.addRow("Animations:", self.animations_check)
+
+        misc_group.setLayout(misc_layout)
+        self.tab_appearance_layout.addWidget(misc_group)
         self.tab_appearance_layout.addStretch()
 
+        # ==========================================
+        # TAB 4: Dictionaries
+        # ==========================================
+        self.dictionary_settings = DictionarySettings(self.lookup)
+        self.form_layouts += [self.dictionary_settings.manage_form_layout,
+                              self.dictionary_settings.behavior_form_layout]
+
         # Add tabs to main layout
-        self.tabs.addTab(self.tab_general, "General")
-        self.tabs.addTab(self.tab_content_scroll, "Popup Content")
-        self.tabs.addTab(self.tab_appearance, "Popup Appearance")
+        self.ignore_wheel_filter = IgnoreWheelFilter(self)
+        self.tab_general_scroll = self._add_scrollable_tab(self.tab_general, "General")
+        self.tab_content_scroll = self._add_scrollable_tab(self.tab_content, "Popup Content")
+        self.tab_appearance_scroll = self._add_scrollable_tab(self.tab_appearance, "Popup Appearance")
+        self.dictionary_settings_scroll = self._add_scrollable_tab(self.dictionary_settings, "Dictionaries")
         main_layout.addWidget(self.tabs)
 
         # Buttons
@@ -481,12 +509,34 @@ class SettingsDialog(QDialog):
         # Calculate Layout Alignment
         self._finalize_layout_styling()
 
+        # there is no horizontal scroll bar, so the tabs have to be wide enough for their content
+        for scroll_area in (self.tab_general_scroll, self.tab_content_scroll, self.tab_appearance_scroll,
+                            self.dictionary_settings_scroll):
+            scroll_area.setMinimumWidth(scroll_area.widget().minimumSizeHint().width()
+                                        + scroll_area.verticalScrollBar().sizeHint().width())
+
         # Initialize UI States
         self._update_color_buttons()
         self._update_auto_scan_state(self.auto_scan_check.isChecked())
         self._update_glens_state(self.ocr_provider_combo.currentText())
         self._update_kanji_options_state(self.show_kanji_check.isChecked())
         self._update_common_words_state()
+
+    def _add_scrollable_tab(self, tab: QWidget, title: str) -> QScrollArea:
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll_area.setWidget(tab)
+        # no border and no own background, which setWidget enables
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.viewport().setAutoFillBackground(False)
+        tab.setAutoFillBackground(False)
+        for widget_type in (QAbstractSpinBox, QComboBox, QSlider):
+            for widget in tab.findChildren(widget_type):
+                widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                widget.installEventFilter(self.ignore_wheel_filter)
+        self.tabs.addTab(scroll_area, title)
+        return scroll_area
 
     def _set_expanding(self, widget):
         """Helper to let a widget expand horizontally"""
@@ -584,20 +634,27 @@ class SettingsDialog(QDialog):
             self._update_color_buttons()
             self._mark_as_custom()
 
+    def reject(self):
+        if self.dictionary_settings.is_applying:
+            return
+        self.dictionary_settings.discard()
+        super().reject()
+
     def save_and_accept(self):
         selection_keys = [combo.currentText() for combo in
                           (self.selection_up_combo, self.selection_down_combo, self.selection_copy_combo,
-                           self.selection_dictionary_combo, self.selection_anki_combo)]
+                           self.selection_dictionary_combo, self.selection_anki_combo,
+                           self.tab_left_combo, self.tab_right_combo)]
         used_keys = [key for key in selection_keys if key != NO_HOTKEY]
         if '' in used_keys or len(set(used_keys)) < len(used_keys):
-            self.tabs.setCurrentWidget(self.tab_general)
+            self.tabs.setCurrentWidget(self.tab_general_scroll)
             QMessageBox.warning(self, f"{APP_NAME} Settings",
-                                "Please choose a different key for Up, Down, Copy, Open Dictionary and Anki Browser.")
+                                "Please choose a different key for each hotkey except Scan.")
             return
 
         dictionary_url = self.dictionary_url_edit.text().strip()
         if not dictionary_url.lower().startswith(('http://', 'https://')) or '{{word}}' not in dictionary_url:
-            self.tabs.setCurrentWidget(self.tab_general)
+            self.tabs.setCurrentWidget(self.tab_general_scroll)
             QMessageBox.warning(self, f"{APP_NAME} Settings",
                                 "The dictionary URL has to start with http:// or https:// and contain {{word}}.")
             return
@@ -608,6 +665,11 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, f"{APP_NAME} Settings", "Please select a deck and a field for each Anki deck.")
             return
 
+        # this can take a while and fail, so do it before anything else is changed
+        if not self.dictionary_settings.apply():
+            self.tabs.setCurrentWidget(self.dictionary_settings_scroll)
+            return
+
         # Update OCR Provider
         selected_provider = self.ocr_provider_combo.currentText()
         if selected_provider != config.ocr_provider:
@@ -616,7 +678,8 @@ class SettingsDialog(QDialog):
         # Update all other config values
         config.hotkey = self.hotkey_combo.currentText()
         (config.hotkey_selection_up, config.hotkey_selection_down, config.hotkey_selection_copy,
-         config.hotkey_selection_jisho, config.hotkey_selection_anki) = selection_keys
+         config.hotkey_selection_jisho, config.hotkey_selection_anki,
+         config.hotkey_tab_left, config.hotkey_tab_right) = selection_keys
         config.dictionary_url = dictionary_url
         config.glens_low_bandwidth = self.glens_compression_check.isChecked()
         config.max_lookup_length = self.max_lookup_spin.value()
@@ -628,6 +691,7 @@ class SettingsDialog(QDialog):
         if IS_WINDOWS:
             config.magpie_compatibility = self.magpie_check.isChecked()
             config.consume_hotkey_inputs = self.consume_hotkeys_check.isChecked()
+        config.max_popup_width = self.max_popup_width_spin.value()
         config.compact_mode = self.compact_check.isChecked()
         config.animations = self.animations_check.isChecked()
         config.show_all_glosses = self.show_glosses_check.isChecked()
@@ -654,6 +718,8 @@ class SettingsDialog(QDialog):
         config.font_family = self.font_family_combo.currentFont().family()
         config.font_size_header = self.font_size_header_spin.value()
         config.font_size_definitions = self.font_size_def_spin.value()
+        config.combine_dictionaries = self.dictionary_settings.combine_check.isChecked()
+        config.display_dictionary_names = self.dictionary_settings.names_check.isChecked()
         config.anki_enabled = self.anki_settings.enabled_check.isChecked()
         config.show_anki_status = self.anki_settings.show_status_check.isChecked()
         set_configured_decks(anki_decks)
@@ -664,6 +730,9 @@ class SettingsDialog(QDialog):
         self.input_loop.reapply_settings()
         self.popup_window.reapply_settings()
         self.tray_icon.reapply_settings()
+        self.lookup.clear_cache()
+        self.ocr_processor.shared_state.hit_scan_queue.trigger()  # look up the current word again
         self.ocr_processor.shared_state.screenshot_trigger_event.set()
 
+        self.dictionary_settings.discard()  # dictionaries that were removed again before saving worked
         self.accept()

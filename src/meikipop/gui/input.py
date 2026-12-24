@@ -243,7 +243,7 @@ class InputLoop(threading.Thread):
         self.hotkey_str = config.hotkey.lower()
         self.keyboard_controller = self._create_keyboard_controller()
 
-        # selection actions ('up', 'down', 'copy', 'dictionary', 'anki') waiting to be handled by the popup on the gui thread
+        # selection actions ('up', 'down', 'tab_left', ...) waiting to be handled by the popup on the gui thread
         self.selection_actions = queue.SimpleQueue()
         self._load_selection_keys()
 
@@ -274,6 +274,9 @@ class InputLoop(threading.Thread):
             'dictionary': config.hotkey_selection_jisho.lower(),
             'anki': config.hotkey_selection_anki.lower(),
         }
+        if not config.combine_dictionaries:  # otherwise there are no tabs
+            selection_keys['tab_left'] = config.hotkey_tab_left.lower()
+            selection_keys['tab_right'] = config.hotkey_tab_right.lower()
         for action, key in selection_keys.items():
             if key != NO_HOTKEY and key not in SELECTION_KEYS:
                 logger.warning(f"Unsupported key '{key}' for selection hotkey '{action}'. It will be ignored.")
