@@ -60,6 +60,7 @@ class Config:
             'compact_mode': True,
             'animations': True,
             'max_popup_width': 0,  # in pixels, 0 if it was never set
+            'max_popup_height': 0,
             'show_all_glosses': False,
             'show_deconjugation': False,
             'show_pitch_accent': True,

@@ -106,12 +106,19 @@ class Animation:
 
 
 MIN_MAX_POPUP_WIDTH = 300
+MIN_MAX_POPUP_HEIGHT = 200
 
 
 def get_max_popup_width() -> int:
     """Uses 40% of the screen until the user chooses a width."""
     width = config.max_popup_width or int(QApplication.primaryScreen().geometry().width() * 0.4)
     return max(width, MIN_MAX_POPUP_WIDTH)
+
+
+def get_max_popup_height() -> int:
+    """Uses the height of the screen until the user chooses a height."""
+    height = config.max_popup_height or QApplication.primaryScreen().geometry().height()
+    return max(height, MIN_MAX_POPUP_HEIGHT)
 
 
 BLOCK_TAG_REGEX = re.compile(r'<(div|p|br|ul|ol|li|table|tr)\b', re.IGNORECASE)
@@ -551,6 +558,71 @@ class EntryList(QWidget):
         painter.end()
 
 
+class EntryViewport(QWidget):
+    """Shows a part of the entry list. Only scrolls when the selection is moved, there is no scroll bar or mouse wheel."""
+
+    def __init__(self, entry_list: EntryList):
+        super().__init__()
+        self._entry_list = entry_list
+        self._entry_list.setParent(self)
+        self._entry_list.show()  # together with this widget, changing the parent can hide it
+        self._content_height = 0
+        self._visible_height = 0
+        self._start_offset = 0.0
+        self._target_offset = 0.0
+        self._offset = 0.0
+        self._animation = Animation(self, SELECTION_MOVE_MS, 0.0, 1.0, self._set_progress)
+
+    def set_heights(self, content_height: int, visible_height: int):
+        self._content_height = content_height
+        self._visible_height = visible_height
+        self._scroll_to(0, animate=False)
+
+    def show_entry(self, top: int, bottom: int, animate: bool, is_moving_up: bool):
+        """Scrolls to the entry, so that it is in the center if possible. The first and last entries are at the edges."""
+        if bottom - top > self._visible_height:
+            offset = bottom - self._visible_height if is_moving_up else top
+        else:
+            offset = (top + bottom - self._visible_height) / 2
+        self._scroll_to(offset, animate)
+
+    def scroll_within_entry(self, top: int, bottom: int, is_moving_up: bool) -> bool:
+        """
+        Entries that are higher than the visible area need multiple key presses to be read completely.
+        Returns False if there is nothing left to scroll in this direction.
+        """
+        if bottom - top <= self._visible_height:
+            return False
+        step = self._visible_height / 2
+        if is_moving_up:
+            offset = max(self._target_offset - step, top)
+        else:
+            offset = min(self._target_offset + step, bottom - self._visible_height)
+        if (offset >= self._target_offset) if is_moving_up else (offset <= self._target_offset):
+            return False
+        self._scroll_to(offset, animate=True)
+        return True
+
+    def _scroll_to(self, offset: float, animate: bool):
+        self._animation.stop()
+        self._start_offset = self._offset  # might be in the middle of the previous move
+        self._target_offset = max(0, min(offset, self._content_height - self._visible_height))
+        if animate and self._target_offset != self._start_offset:
+            self._animation.start()
+        else:
+            self._set_progress(1.0)
+
+    def _set_progress(self, progress: float):
+        self._offset = self._start_offset + (self._target_offset - self._start_offset) * progress
+        self._update_geometry()
+
+    def _update_geometry(self):
+        self._entry_list.setGeometry(0, -round(self._offset), self.width(), max(self._content_height, self.height()))
+
+    def resizeEvent(self, event):
+        self._update_geometry()
+
+
 class HeisigPanel(QWidget):
     """A separator and a column of square boxes, one for each heisig kanji of the selected word."""
 
@@ -987,7 +1059,9 @@ class Popup(QWidget):
         self.content_layout.setContentsMargins(0, 0, 0, 0)
         self.content_layout.setSpacing(0)
         self.content_layout.addStretch()  # keeps the entries at the top if the heisig panel is higher
-        main_area_layout.addWidget(self.entry_list, 1)
+        self.entry_viewport = EntryViewport(self.entry_list)
+        self._visible_entries_height = 0
+        main_area_layout.addWidget(self.entry_viewport, 1)
 
         self.heisig_panel = HeisigPanel()
         main_area_layout.addWidget(self.heisig_panel)
@@ -1108,18 +1182,34 @@ class Popup(QWidget):
         self._displayed_entries = entries
         # stays visible for all entries, so the popup doesn't change its size while moving the selection
         self.heisig_panel.setVisible(any(get_sidebar_kanji(entry) for entry in entries))
+        self.entry_viewport.set_heights(sum(widget.total_height for widget in self.entry_widgets[:len(entry_contents)]),
+                                        self._visible_entries_height)
         self._select_entry(0)
 
-    def _select_entry(self, index: int, animate: bool = False):
+    def _get_entry_area(self, index: int) -> tuple[int, int]:
+        """Returns the top and bottom of an entry inside of the list, without the separator."""
+        bottom = sum(widget.total_height for widget in self.entry_widgets[:index + 1])
+        widget = self.entry_widgets[index]
+        return bottom - widget.total_height + widget.separator_height, bottom
+
+    def _move_selection(self, offset: int):
+        is_moving_up = offset < 0
+        if self.entry_viewport.scroll_within_entry(*self._get_entry_area(self._selected_index), is_moving_up):
+            return
+        new_index = max(0, min(self._selected_index + offset, len(self._displayed_entries) - 1))
+        if new_index != self._selected_index:
+            self._select_entry(new_index, animate=True, is_moving_up=is_moving_up)
+
+    def _select_entry(self, index: int, animate: bool = False, is_moving_up: bool = False):
         self._copy_animation.stop()
         self.entry_list.set_highlight_alpha(SELECTION_ALPHA)
         is_moving = animate and index != self._selected_index
         self._selected_index = index
         self.entry_list.set_highlight_visible(bool(self._displayed_entries))
         if self._displayed_entries:
-            bottom = sum(widget.total_height for widget in self.entry_widgets[:index + 1])
-            widget = self.entry_widgets[index]
-            self.entry_list.move_highlight(bottom - widget.total_height + widget.separator_height, bottom, animate)
+            top, bottom = self._get_entry_area(index)
+            self.entry_list.move_highlight(top, bottom, animate)
+            self.entry_viewport.show_entry(top, bottom, animate, is_moving_up)
             self._update_key_hint()
             if is_moving:
                 self.entry_list.fade_in_key_hint()
@@ -1167,9 +1257,9 @@ class Popup(QWidget):
             elif not self._displayed_entries:
                 continue
             elif action == 'up':
-                self._select_entry(max(self._selected_index - 1, 0), animate=True)
+                self._move_selection(-1)
             elif action == 'down':
-                self._select_entry(min(self._selected_index + 1, len(self._displayed_entries) - 1), animate=True)
+                self._move_selection(1)
             elif action == 'copy':
                 self._copy_selected_entry()
             elif action == 'dictionary':
@@ -1362,14 +1452,15 @@ class Popup(QWidget):
 
         final_height = sum(content.height + 2 * MARGIN for content in entry_contents)
         final_height += SEPARATOR_SIZE * (len(entry_contents) - 1)
-        final_height = max(final_height, HeisigPanel.height_for(max_heisig_kanji))
+        area_height = max(final_height, HeisigPanel.height_for(max_heisig_kanji))
 
         final_width = content_width + horizontal_padding
         status_width = final_width - (border_width * 2) - (MARGIN * 4)
         status_content = StatusContent(len(entries), search_text, status_width, pixel_ratio)
-        final_height += SEPARATOR_SIZE + status_content.height
+        fixed_height = SEPARATOR_SIZE + status_content.height + vertical_padding + self.frame.tabs_height
+        self._visible_entries_height = min(area_height, get_max_popup_height() - fixed_height)
 
-        final_size = QSize(final_width, final_height + vertical_padding + self.frame.tabs_height)
+        final_size = QSize(final_width, self._visible_entries_height + fixed_height)
         return entry_contents, final_size, status_content
 
     def move_to(self, x, y):

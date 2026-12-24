@@ -4,7 +4,7 @@ from PyQt6.QtGui import QColor, QIcon, QFontDatabase
 from PyQt6.QtWidgets import (QWidget, QDialog, QFormLayout, QComboBox,
                              QSpinBox, QCheckBox, QPushButton, QColorDialog, QVBoxLayout, QHBoxLayout,
                              QGroupBox, QDialogButtonBox, QLabel, QSlider, QDoubleSpinBox,
-                             QTabWidget, QSizePolicy, QFontComboBox, QLineEdit, QMessageBox, QScrollArea, QFrame,
+                             QTabWidget, QSizePolicy, QFontComboBox, QLineEdit, QMessageBox, QScrollArea, QFrame, QStyle,
                              QAbstractSpinBox)
 
 from meikipop.dictionary.anki import anki_words, set_configured_decks
@@ -13,7 +13,8 @@ from meikipop.config.config import config, APP_NAME, IS_WINDOWS
 from meikipop.gui.anki_settings import AnkiSettings
 from meikipop.gui.dictionary_settings import DictionarySettings
 from meikipop.gui.input import InputLoop, NO_HOTKEY, SELECTION_KEYS
-from meikipop.gui.popup import get_max_popup_width, MIN_MAX_POPUP_WIDTH, Popup
+from meikipop.gui.popup import (get_max_popup_height, get_max_popup_width, MIN_MAX_POPUP_HEIGHT, MIN_MAX_POPUP_WIDTH,
+                                Popup)
 from meikipop.ocr.ocr import OcrProcessor
 
 THEMES = {
@@ -476,6 +477,14 @@ class SettingsDialog(QDialog):
         self.max_popup_width_spin.setToolTip("Longer lines are wrapped. Popups with less text are still narrower.")
         misc_layout.addRow("Max Popup Width:", self.max_popup_width_spin)
 
+        self.max_popup_height_spin = QSpinBox()
+        self.max_popup_height_spin.setRange(MIN_MAX_POPUP_HEIGHT, 10_000)
+        self.max_popup_height_spin.setSingleStep(50)
+        self.max_popup_height_spin.setSuffix(" px")
+        self.max_popup_height_spin.setValue(get_max_popup_height())
+        self.max_popup_height_spin.setToolTip("If there are more results, they scroll while moving the selection.")
+        misc_layout.addRow("Max Popup Height:", self.max_popup_height_spin)
+
         self.animations_check = QCheckBox()
         self.animations_check.setChecked(config.animations)
         self.animations_check.setToolTip("Enables all animations of the popup")
@@ -531,6 +540,14 @@ class SettingsDialog(QDialog):
         scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         scroll_area.viewport().setAutoFillBackground(False)
         tab.setAutoFillBackground(False)
+
+        # some styles draw the scroll bar on top of the content, so keep the space below it empty
+        scroll_bar = scroll_area.verticalScrollBar()
+        scroll_bar_width = scroll_bar.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, scroll_bar)
+        margins = tab.layout().contentsMargins()
+        margins.setRight(max(margins.right(), scroll_bar_width + 4))
+        tab.layout().setContentsMargins(margins)
+
         for widget_type in (QAbstractSpinBox, QComboBox, QSlider):
             for widget in tab.findChildren(widget_type):
                 widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -692,6 +709,7 @@ class SettingsDialog(QDialog):
             config.magpie_compatibility = self.magpie_check.isChecked()
             config.consume_hotkey_inputs = self.consume_hotkeys_check.isChecked()
         config.max_popup_width = self.max_popup_width_spin.value()
+        config.max_popup_height = self.max_popup_height_spin.value()
         config.compact_mode = self.compact_check.isChecked()
         config.animations = self.animations_check.isChecked()
         config.show_all_glosses = self.show_glosses_check.isChecked()
